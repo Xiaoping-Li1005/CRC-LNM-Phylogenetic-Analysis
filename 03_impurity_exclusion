@@ -1,0 +1,273 @@
+################################
+### CALCULATE PURITY VALUES ####
+################################
+
+
+### INPUT 1 ###
+# Edit the working directory here. This directory should contain the "representive distance matrix" files that are generated in the previous step
+# please note: this script will not work if there are missing samples in the folder (yellow spots in the heatmap)
+
+folder <- file.path(pdir,output_dir)                 
+
+### INPUT 2 ###
+# define normal reference and *tag other normal samples for that patient*
+
+# normal reference sample
+#normals <- sel_normal_sample
+ref <- sel_normal_sample
+# other normal samples
+exclude <- all_normal_samples[-which(all_normal_samples==sel_normal_sample)]
+
+
+### INPUT 3 #### - adjust these in main.R
+# here you can adjust the stringency of the purity exclusion 
+# this will not change the values but only the decision whether to exclude or not
+
+# intfraction_cutoff <- 0.45
+# abovebelow_cutoff <- 0.15
+
+# cutoff used to exclude markers in the lower-left corners of the purity plots 
+# for the calculations of "fraction in interval" and "ratio above/below"
+# distcut <- 0.1
+
+################# After editing the above, the code can be executed in one piece
+
+# load required packages
+
+library(ape)
+library(phangorn)
+
+# set interval for purity plots
+interval <- 0.03
+
+
+setwd(folder)
+
+datamat <- list.files(pattern="representativedistancematrix_df")
+matrices <- list()
+matrixcounter <- 0
+   
+for (i in 1:length(datamat)) {
+    
+  #m <- read.table(datamat[i],sep="\t",header=T,row.names=1,stringsAsFactors=F,na.strings="NaN")
+  m <- read.table(datamat[i],sep="\t",header=TRUE,row.names=1,stringsAsFactors=FALSE,na.strings="NA")
+  #m <- replace(m,is.na(m),0)
+  
+  colnames(m) <- rownames(m)
+  
+  # skip markers that were excluded
+  #if (max(m)==0) next
+  if (sum(is.na(m[,1])) > 0) next
+    
+  matrixcounter <- matrixcounter+1
+  matrices[[matrixcounter]] <- m
+        
+  if (matrixcounter==1){
+      
+    allsum <- m
+    #ref <- pmatch(normals,rownames(matrices[[1]]))
+    #refind <- ref[which(!is.na(ref))]
+    refind <- which(rownames(m)==ref)
+    normdist <- matrix(nrow=length(datamat),ncol=dim(m)[2])
+    colnames(normdist) <- colnames(m)
+  }else{
+        allsum <- allsum+m
+  }
+  
+  # we will only look at markers that have at least one clear mutation
+  include <- length(which(m[refind,]> max_replicate_th))
+  if (include>0) {
+    normdist[i,] <- as.numeric(m[refind,]) # distance btw sample (column) and ref for each marker (row)
+  } else next
+}
+
+# generate median calibrator sample
+e <- which(!is.na(pmatch(colnames(normdist),exclude)))
+if (length(e)>0){
+  comps <- apply(normdist[,-e],1,median,na.rm=T)
+}else{
+  comps <- apply(normdist,1,median,na.rm=T)
+}
+
+# function to determine whether points fall outside of the interval around y=x
+catf <- function(x,y,interval){
+  range1 <- x+interval
+  range2 <- x-interval
+  !(y<range1 & y>range2)
+}
+
+# function to determine whether points fall outside the lower left corners: (x < distcut & y < distcut)
+notll <- function(x,y,distcut) {
+  !(x < distcut & y < distcut)
+}
+
+# results are recorded here
+puritynames <- NA
+intfraction <- NA
+abovebelow <- NA
+intfraction2 <- NA
+abovebelow2 <- NA
+       
+######## make purity plots ##########     
+
+pdf(paste0("PURITY_PLOTS_intfractionCutoff",intfraction_cutoff,"_abovebelowCutoff",abovebelow_cutoff,"_distcut",distcut,"_",tail(strsplit(folder,"\\/")[[1]],n=1),".pdf"),width=10)
+
+for (j in 1:dim(normdist)[2]){
+    if (j==refind) next
+    plot(comps,normdist[,j],xlim=c(0,1),ylim=c(0,1),xlab="Median distance to normal",ylab=paste("Distance to normal",colnames(normdist)[j],sep=" "))
+    abline(a=0,b=1)
+    abline(v=max_replicate_th)
+    abline(h=max_replicate_th)
+    abline(v=distcut,lty=3)
+    abline(h=distcut,lty=3)
+    abline(a=interval,b=1,col="red")
+    abline(a=-interval,b=1,col="red")
+    
+    pcat <- catf(comps,normdist[,j],interval=interval)
+    points(comps[pcat],normdist[,j][pcat],col="red",bg="red",pch=21)
+    
+    pint <- length(which(pcat==FALSE))
+    above <- length(which(comps[pcat]<normdist[,j][pcat]))
+    below <- length(which(comps[pcat]>normdist[,j][pcat]))
+    text(0.3,0.9,labels=paste("Fraction in interval (no cutoff)",round(pint/(above+below+pint),digits=2),sep=" "))
+    text(0.3,0.75,labels=paste("Ratio Above/Below (no cutoff)",round(above/below,digits=2),sep=" "))
+    
+    # points outside of lower-left corner?
+    pnotll <- notll(comps,normdist[,j],distcut)
+    # points outside of lower-left corner and outside of interval
+    pnotll_pcat <- notll(comps[pcat],normdist[,j][pcat],distcut)
+    
+    # exclude markers in lower-left corner
+    pint2 <- length(which((pcat==FALSE) & (pnotll==TRUE)))
+    above2 <- length(which((comps[pcat]<normdist[,j][pcat]) & (pnotll_pcat==TRUE)))
+    below2 <- length(which((comps[pcat]>normdist[,j][pcat]) & (pnotll_pcat==TRUE)))
+    text(0.3,0.95,labels=paste0("Fraction in interval (cutoff = ",distcut,") ",round(pint2/(above2+below2+pint2),digits=2)))
+    text(0.3,0.8,labels=paste0("Ratio Above/Below (cutoff = ",distcut,") ",round(above2/below2,digits=2)))
+    
+    ## exclude the sample if all markers are excluded
+    # if(above+below+pint == 0) {
+    #  intfraction[j] = 0
+    #  abovebelow[j] = 0
+    #} else {
+    #  intfraction[j] <- round(pint/(above+below+pint),digits=2)
+    #  abovebelow[j] <- round(above/below,digits=2)
+    #}
+    #if(above2+below2+pint2 == 0) {
+    #  intfraction2[j] = 0
+    #  abovebelow2[j] = 0
+    #} else {
+    #  intfraction2[j] <- round(pint2/(above2+below2+pint2),digits=2)
+    #  abovebelow2[j] <- round(above2/below2,digits=2)
+    #}
+    
+    # print a warning if all markers are excluded
+    if(above+below+pint == 0) { 
+      cat(paste0(colnames(normdist)[j],": All markers are excluded without distcut! \n"))
+    }
+    if(above2+below2+pint2 == 0) {
+      cat(paste0(colnames(normdist)[j],": All markers are excluded by distcut! \n"))
+    }
+    intfraction[j] <- round(pint/(above+below+pint),digits=2)
+    abovebelow[j] <- round(above/below,digits=2)
+    
+    intfraction2[j] <- round(pint2/(above2+below2+pint2),digits=2)
+    abovebelow2[j] <- round(above2/below2,digits=2)
+    puritynames[j] <- colnames(normdist)[j]
+}
+
+dev.off()
+
+
+### write results to file ###
+
+purityexclusion <- data.frame(puritynames,intfraction,abovebelow,intfraction<=intfraction_cutoff & abovebelow<=abovebelow_cutoff,intfraction2,abovebelow2,intfraction2<=intfraction_cutoff & abovebelow2<=abovebelow_cutoff)
+colnames(purityexclusion)=c("Sample","Fraction_interval_distcut0","Ratio_Above_Below_distcut0","Exclude_distcut0",paste0("Fraction_interval_distcut",distcut),paste0("Ratio_Above_Below_distcut",distcut),paste0("Exclude_distcut",distcut))
+purityexclusion$Exclude_distcut0[which(!is.na(pmatch(purityexclusion$Sample,exclude)))]=FALSE
+purityexclusion[,ncol(purityexclusion)][which(!is.na(pmatch(purityexclusion$Sample,exclude)))]=FALSE
+write.table(purityexclusion,paste0("PURITY_RESULTS_intfractionCutoff",intfraction_cutoff,"_abovebelowCutoff",abovebelow_cutoff,"_distcut",distcut,"_",tail(strsplit(folder,"\\/")[[1]],n=1),".txt"),sep="\t",quote=FALSE,row.names=FALSE)
+
+old_names <- colnames(allsum) 
+new_names <- old_names
+excluded_samps_ind_nodistcut <- which(purityexclusion$Exclude_distcut0==TRUE)
+excluded_samps_ind_wdistcut <- which(purityexclusion[,ncol(purityexclusion)]==TRUE)
+excluded_samps_ind_both <- intersect(excluded_samps_ind_nodistcut,excluded_samps_ind_wdistcut)
+excluded_samps_ind_nodistcut_only <- setdiff(excluded_samps_ind_nodistcut,excluded_samps_ind_wdistcut)
+excluded_samps_ind_wdistcut_only <- setdiff(excluded_samps_ind_wdistcut,excluded_samps_ind_nodistcut)
+if (length(excluded_samps_ind_nodistcut_only) > 0) {
+  new_names[excluded_samps_ind_nodistcut_only] <- paste0(as.character(purityexclusion$Sample[excluded_samps_ind_nodistcut_only]),"*")
+}
+if (length(excluded_samps_ind_wdistcut_only) > 0) {
+  new_names[excluded_samps_ind_wdistcut_only] <- paste0(as.character(purityexclusion$Sample[excluded_samps_ind_wdistcut_only]),"^")
+}
+if (length(excluded_samps_ind_both) > 0) {
+  new_names[excluded_samps_ind_both] <- paste0(as.character(purityexclusion$Sample[excluded_samps_ind_both]),"*^")
+}
+
+names <- data.frame(old_names,new_names)
+colnames(names) <- c("old_names","new_names")
+names[,1] <- as.character(names[,1])
+names[,2] <- as.character(names[,2])
+
+# the resulting phylogenetic tree    
+
+phylotree <- nj(as.dist(allsum))
+phylotree <- root(phylotree,outgroup=refind,resolve.root=TRUE)
+
+# add some nice colors to the tip labels
+phylotree$tip.label <- names[pmatch(phylotree$tip.label,names[,1]),2]
+
+colorfile <- read.table(file.path(pdir,"colorfiles",paste0(subject_name,"_colorfile.txt")),sep="\t",header=colorfile_header,stringsAsFactors=FALSE)
+#colorfile_new <- colorfile
+#excluded_samps_nodistcut <- names[excluded_samps_ind_nodistcut,1]
+#excluded_samps_wdistcut <- names[excluded_samps_ind_wdistcut,1]
+#for (i in 1:length(excluded_samps)) {
+#  colorfile_new[which(colorfile_new[,1]==excluded_samps[i]),1] <- names[which(names[,1]==excluded_samps[i]),2]
+#}
+#colors <- colorfile_new[pmatch(phylotree$tip.label,colorfile_new[,1]),2]
+
+# to make the "impure samples" black use the following
+colors <- colorfile[pmatch(phylotree$tip.label,colorfile[,1]),2]
+
+############
+# bootstrap
+############
+
+reps=1000
+bstrees=list()
+bstreesnames=list()
+
+for (i in 1:reps){
+  sample <- sample(length(matrices),length(matrices),replace=T)
+  bsmat <- matrices[[sample[1]]]
+  for (j in 2:length(sample)) bsmat <- bsmat+matrices[[sample[j]]]
+  bst <- nj(as.dist(bsmat))
+  bst$tip.label <- names[pmatch(bst$tip.label,names[,1]),2]  
+  bstrees[[i]] <- bst
+  bstreesnames[[i]] <-bst
+}
+
+# plot a tree with bootstrap values
+
+
+class(bstrees) <- "multiPhylo"
+par(mar=c(1.1,1.1,1.1,1.1))
+tree <- plotBS(phylotree,bstrees,type="phylogram",p=1)
+bsvalues <- round(tree$node.label,digits=0)
+tree$node.label <- bsvalues
+plot.phylo(tree,tip.color = colors,font=1)
+nodelabels(tree$node.label,frame="none",adj = c(1, 1.1))
+
+
+#class(bstrees) <- "multiPhylo"
+#tree <- plotBS(phylotree,bstrees,type="phylogram",p=1,cex=0.6,tip.color=colors)
+
+pdf(paste0("Bootstrapped_Rooted_Tree_with_impurity_exclusion_intfractionCutoff",intfraction_cutoff,"_abovebelowCutoff",abovebelow_cutoff,"_distcut",distcut,"_",tail(strsplit(folder,"\\/")[[1]],n=1),".pdf"))
+#tree <- plotBS(phylotree,bstrees,type="phylogram",p=1,cex=0.6,tip.color=colors)
+plot.phylo(tree,tip.color = colors,font=1)
+nodelabels(tree$node.label,frame="none",adj = c(1, 1.1))
+dev.off()
+
+pdf(paste0("Unrooted_Tree_with_impurity_exclusion_intfractionCutoff",intfraction_cutoff,"_abovebelowCutoff",abovebelow_cutoff,"_distcut",distcut,"_",tail(strsplit(folder,"\\/")[[1]],n=1),".pdf"))
+#tree <- plot(phylotree,type="unrooted",p=1,cex=0.6,tip.color=colors)
+plot.phylo(tree,tip.color = colors,font=1,typ="unrooted")
+dev.off()
