@@ -1,0 +1,306 @@
+#####################################################
+rds_klm_mettype <- function(phy){
+  
+  # get sample type of each sample
+  st <- sapply(phy$tip.label,function(x) strsplit(x,"[0-9]+")[[1]][2])
+  # select tumor samples
+  sel_t <- st!="N"
+  # tumor samples
+  tt <- st[sel_t]
+  # get number of samples for each tumor type
+  df_tt <- data.frame(table(tt))
+  ntt <- integer()
+  for (tumor in df_tt[,1]) {
+    ntt[tumor] <- df_tt[which(df_tt[,1]==tumor),2]
+  }
+  
+  k <- integer()
+  l <- integer()
+  m <- integer()
+  
+  rootID <- length(phy$tip.label) + 1
+  
+  # get metastasis types in the tree
+  sel_m <- df_tt[,1]!="P"
+  mettype <- as.character(df_tt[sel_m,1])
+  for (met in mettype) {
+    m[met] <- ntt[met]
+    k[met] <- sum(ntt) - m[met]
+    
+    l[met] <- 1
+    for (i in rootID:max(phy$edge[,1])) {
+      clade <- extract.clade(phy, i)
+      labels <- clade$tip.label
+      labels_st <- sapply(labels,function(x) strsplit(x,"[0-9]+")[[1]][2])
+      clade_size <- length(labels)
+      
+      # get the size of the largest clade formed by a given met
+      if (length(which(labels_st==met))==clade_size) {
+        if (clade_size > l[met]) {
+          l[met] = clade_size
+        }
+      }
+    }
+  }
+  df = data.frame(k=k,l=l,m=m)
+  return(df)
+}	
+###############################################
+rds_klm_onemet <- function(phy){
+  # get sample type of each sample
+  st <- sapply(phy$tip.label,function(x) strsplit(x,"[0-9]+")[[1]][2])
+  # select tumor samples
+  sel_t <- st!="N"
+  tt <- st[sel_t]
+  
+  # number of tumor samples
+  nts <- length(tt)
+  
+  # select metastatic samples
+  sel_m <- !(st %in% c("P","N"))
+  
+  # get the name of metastasis (lesion) for each sample (e.g., E10B1)
+  samp_mn <- sapply(phy$tip.label[sel_m],function(x) strsplit(x,"[a-z]*$")[[1]])
+  
+  # get the set of names of the metastases
+  met_name <- unique(samp_mn)
+  
+  # ignore trees in which every metastasis has only one sample
+  if (length(met_name) < length(samp_mn)) {
+    # get number of samples for each metastasis (met_name): m
+    nmn <- integer()
+    for (mn in met_name) {
+      nmn[mn] <- length(grep(mn,samp_mn))
+    }
+    
+    k <- integer()
+    l <- integer()
+    m <- integer()
+    
+    rootID <- length(phy$tip.label) + 1
+    for (mn in met_name) {
+      # find klm for each metastasis that has more than one sample
+      if (nmn[mn] < 2) next
+      m[mn] <- nmn[mn]
+      k[mn] <- nts - m[mn]
+      
+      l[mn] <- 1
+      for (i in rootID:max(phy$edge[,1])) {
+        clade <- extract.clade(phy, i)
+        labels <- clade$tip.label
+        clade_size <- length(labels)
+        
+        # get the size of the largest clade formed by a given met_name
+        if (length(grep(mn,labels))==clade_size) {
+          if (clade_size > l[mn]) {
+            l[mn] = clade_size
+          }
+        }
+      }
+    }
+    df = data.frame(k=k,l=l,m=m)
+    return(df)
+  } else {
+    df = data.frame(c=0)
+    return(df)
+  }
+}	
+###############################################
+
+klm_mettype <- list()
+klm_onemet <- list()
+
+folder <- file.path(pdir,output_dir)
+ref <- sel_normal_sample
+colorfile <- read.table(file.path(pdir,"colorfiles",paste0(subject_name,"_colorfile.txt")),sep="\t",header=colorfile_header,stringsAsFactors = F)
+
+setwd(folder)
+datamat <- list.files(pattern="representativedistancematrix_df")
+  
+# collect marker information
+matrices <- list()
+matrixcounter <- 0
+if (pexclude==TRUE) {
+    purity <- read.table(paste0("PURITY_RESULTS_intfractionCutoff",intfraction_cutoff,"_abovebelowCutoff",abovebelow_cutoff,"_distcut",distcut,"_",tail(strsplit(folder,"\\/")[[1]],n=1),".txt"),sep="\t",header=T,stringsAsFactors=F)
+}
+for (i in 1:length(datamat)) {
+    
+  m <- read.table(datamat[i],sep="\t",header=T,row.names=1,stringsAsFactors=F,na.strings="NA")
+    
+  # samples in "exclude" list
+  ex <- which(colnames(m) %in% exclude)
+  impure <- c()
+  # remove impure samples
+  if (pexclude==TRUE){
+    #cat("Reading purity information...\n")
+    removeimpure <- pmatch(colnames(m),purity$Sample)
+    purity2 <- purity[removeimpure,]
+    impure <- which(purity2[,ncol(purity)])
+  }
+  ex_impure <- sort(union(ex,impure))
+  if (length(ex_impure)>0){
+    m <- m[,-ex_impure]
+    m <- m[-ex_impure,]
+  }    
+    
+  # skip markers that were excluded
+  if (sum(is.na(m[,1])) > 0) next
+
+  matrixcounter <- matrixcounter+1
+  matrices[[matrixcounter]] <- m
+    
+  if (matrixcounter==1){
+    allsum <- m
+  }else{
+    allsum <- allsum+m
+  }
+}
+  
+# normalize sum to the number of markers used
+allsum <- allsum/length(matrices)
+  
+# where is the normal reference?
+#refind <- grep(ref,rownames(allsum)) # if a sample name contains "-", colnames changes it to "." but rownames doesn't.
+refind <- which(rownames(allsum)==ref)  
+
+# all sample in the tree
+#samps <- colnames(allsum)
+  
+# the resulting phylogenetic tree    
+phylotree <- nj(as.dist(allsum))
+phylotree <- root(phylotree,outgroup=refind,resolve.root=TRUE)
+  
+# get branch length from each sample to the most recent common ancestor it has with any other sample
+sel_edge <- phylotree$edge[,2] <= length(phylotree$tip.label)  # edges containing a tree tip (sample)
+tip_MRCA_branch_length <- phylotree$edge.length[sel_edge]
+tip_samp <- phylotree$tip.label[phylotree$edge[sel_edge,2]]
+df_tip_MRCA_branch_length <- data.frame(sample=tip_samp,tip_MRCA_branch_length=tip_MRCA_branch_length)
+  
+tip_MRCA_branch_length_dir <- file.path(pdir,allout_dir,"branch_length","tip_MRCA_branch_length")
+dir.create(tip_MRCA_branch_length_dir,showWarnings=FALSE )
+write.table(df_tip_MRCA_branch_length,file=file.path(tip_MRCA_branch_length_dir,paste0(subject_name,"_tip_MRCA_branch_length.txt")),sep="\t",quote=F,row.names=F)
+  
+# get distance (branch length) between each sample to normal
+# first get pairwise distances between samples (tree tips)
+pwdist <- cophenetic(phylotree)  # a matrix
+refidx <- which(rownames(pwdist)==ref)
+df_tip_normal_branch_length <- data.frame(sample=rownames(pwdist),tip_normal_branch_length=pwdist[refidx,])
+
+tip_normal_branch_length_dir <- file.path(pdir,allout_dir,"branch_length","tip_normal_branch_length")
+dir.create(tip_normal_branch_length_dir,showWarnings=FALSE )
+write.table(df_tip_normal_branch_length,file=file.path(tip_normal_branch_length_dir,paste0(subject_name,"_tip_normal_branch_length.txt")),sep="\t",quote=F,row.names=F)
+
+# get klm values for each metastasis type
+klm_mettype[[subject_name]] <- rds_klm_mettype(phylotree)
+# the type of metastasis in the tree
+met_type <- rownames(klm_mettype[[subject_name]])
+  
+KLM_mettype_dir <- file.path(pdir,allout_dir,"KLM_mettype")
+dir.create(KLM_mettype_dir,showWarnings=FALSE )
+write.table(klm_mettype[[subject_name]],file=file.path(KLM_mettype_dir,paste0(subject_name,"_klm_mettype.txt")),sep="\t",quote=F,col.names=NA)
+  
+# get klm values for each metastasis with more than one sample
+klm_per_meta <- rds_klm_onemet(phylotree)
+if (klm_per_meta[1,1] > 0) {
+  klm_onemet[[subject_name]] <- klm_per_meta
+  # the name of metastasis with more than one sample
+  metname <- rownames(klm_onemet[[subject_name]])
+  KLM_onemet_dir <- file.path(pdir,allout_dir,"KLM_onemet")
+  dir.create(KLM_onemet_dir,showWarnings=FALSE )
+  write.table(klm_onemet[[subject_name]],file=file.path(KLM_onemet_dir,paste0(subject_name,"_klm_onemet.txt")),sep="\t",quote=F,col.names=NA)
+}
+
+ 
+############
+# bootstrap
+############
+
+reps=1000
+bstrees=list()
+bstreesnames=list()
+bsklm_mettype=list()   # data frame with metastasis types as rownames
+bsklm_mettype_met=list()  # data frame to store 1000 bootstrap klm values for each metastasis type 
+    
+bsklm_onemet=list()  # data frame with metastasis names as rownames
+bsklm_onemet_mn=list() # data frame to store 1000 bootstrap klm values for each individual metastasis
+    
+for (met in met_type) {
+  bsklm_mettype_met[[met]] <- c()
+}
+if (klm_per_meta[1,1] > 0) {
+  for (mn in metname) {
+    bsklm_onemet_mn[[mn]] <- c()
+  }
+}
+    
+for (i in 1:reps){
+  sample <- sample(length(matrices),length(matrices),replace=T)
+  bsmat <- matrices[[sample[1]]]
+  for (j in 2:length(sample)) bsmat <- bsmat+matrices[[sample[j]]]
+  bst <- nj(as.dist(bsmat))
+  bstrees[[i]] <- bst
+  bstreesnames[[i]] <-bst
+    
+  bsklm_mettype[[i]] <- rds_klm_mettype(bstrees[[i]])
+  # for each met_type, get a row of klm for each bootstrp repetition
+  for (met in met_type) {
+    bsklm_mettype_met[[met]] <- rbind(bsklm_mettype_met[[met]],as.integer(bsklm_mettype[[i]][met,]))
+  }
+    
+  # do not need this for trees in which every metastasis has only one sample
+  if (klm_per_meta[1,1] > 0) {
+    #metname <- rownames(klm_per_meta)
+    bsklm_onemet[[i]] <- rds_klm_onemet(bstrees[[i]])
+      
+    # for each metastasis (lesion) with more than one sample, get a row of klm for each bootstrp repetition
+    for (mn in metname) {
+      bsklm_onemet_mn[[mn]] <- rbind(bsklm_onemet_mn[[mn]],as.integer(bsklm_onemet[[i]][mn,]))
+    }
+  }
+}
+# write bsklm output files
+for (met in met_type) {
+  bsklm_mettype_dir <- file.path(pdir,allout_dir,"bsklm_mettype")
+  dir.create(bsklm_mettype_dir,showWarnings=FALSE)
+  write.table(bsklm_mettype_met[[met]],file=file.path(bsklm_mettype_dir,paste0(subject_name,"_",met,"_bsklm_mettype.txt")),sep="\t",quote=F,col.names=c("k","l","m"),row.names=F)
+}
+if (klm_per_meta[1,1] > 0) {
+  for (mn in metname) {
+    bsklm_onemet_dir <- file.path(pdir,allout_dir,"bsklm_onemet")
+    dir.create(bsklm_onemet_dir,showWarnings=FALSE)
+    write.table(bsklm_onemet_mn[[mn]],file=file.path(bsklm_onemet_dir,paste0(subject_name,"_",mn,"_bsklm_onemet.txt")),sep="\t",quote=F,col.names=c("k","l","m"),row.names=F)
+  }
+}
+# plot a tree with bootstrap values
+class(bstrees) <- "multiPhylo"
+par(mar=c(1.1,1.1,1.1,1.1))
+    
+tree_dir <- file.path(pdir,allout_dir,"trees")
+dir.create(tree_dir,showWarnings=FALSE )
+    
+# add some nice colors to the tip labels
+for (k in 2:ncol(colorfile)) {
+  colors <- colorfile[pmatch(phylotree$tip.label,colorfile[,1]),k]
+  ncolor <- colnames(colorfile)[k]
+  
+  tree <- plotBS(phylotree,bstrees,type="phylogram",p=1)
+  bsvalues <- round(tree$node.label,digits=0)
+  tree$node.label <- bsvalues
+  
+  pdf(file.path(tree_dir,paste0("Bootstrapped_Rooted_Tree_",tail(strsplit(folder,"\\/")[[1]],n=1),"_",ncolor,".pdf")))
+  plot.phylo(tree,tip.color = colors,font=1)
+  nodelabels(tree$node.label,frame="none",adj = c(1, 1.1))
+  dev.off()
+  
+  options(warn=-1)    
+  tree2 <- pruneTree(tree,bscut)
+  options(warn=0)
+  pdf(file.path(tree_dir,paste0("Bootstrapped_Rooted_Tree_",tail(strsplit(folder,"\\/")[[1]],n=1),"_bscut",bscut,"_",ncolor,".pdf")))
+  plot.phylo(tree2,tip.color = colors,font=1)
+  nodelabels(tree2$node.label,frame="none",adj = c(1, 1.1))
+  dev.off()
+    
+  pdf(file.path(tree_dir,paste0("unrooted_",tail(strsplit(folder,"\\/")[[1]],n=1),"_",ncolor,".pdf")))
+  plot.phylo(tree,tip.color = colors,font=1,type="unrooted")
+  dev.off()
+}
