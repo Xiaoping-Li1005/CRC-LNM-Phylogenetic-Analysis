@@ -1,0 +1,31 @@
+
+library(phyloseq)
+# # install.packages("philentropy")
+# library(philentropy)
+# # Jensen-Shannon divergence
+# JSDiv <- function(P,Q) {
+#   x <- rbind(P,Q)
+#   JSD(x)
+# }
+# 
+# # Jensen-Shannon metric
+# JS_metric <- function(P,Q) {
+#   sqrt(JSDiv(P,Q))
+# }
+
+create_JSM_matrix <- function(norm_df, filepath) {
+  #n = dim(norm_df)[2]
+  #results <- matrix(0, nrow = n, ncol = n)
+  #for (i in 1:n) {
+  #  for (j in 1:n) {
+  #    results[i,j] <- JS_metric(norm_df[,i],norm_df[,j])
+  #  }
+  #}
+  
+  jsm_df <- as.matrix(sqrt((distance(otu_table(norm_df,taxa_are_rows = T),"jsd"))/log(2)))
+  colnames(jsm_df) <- colnames(norm_df)
+  rownames(jsm_df) <- colnames(norm_df)
+  write.table(jsm_df,file=filepath,sep="\t",quote=FALSE,col.names=NA)
+  return(jsm_df)
+}
+
