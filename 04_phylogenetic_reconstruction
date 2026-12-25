@@ -1,0 +1,101 @@
+# load required packages
+library(ape)
+library(phangorn)
+
+# define a variable called "folder" which will be the step 2 output folder for that patient
+
+folder <- file.path(pdir,output_dir)
+  
+colorfile <- read.table(file.path(pdir,"colorfiles",paste0(subject_name,"_colorfile.txt")),sep="\t",header=colorfile_header,stringsAsFactors = FALSE)
+  
+setwd(folder)
+datamat <- list.files(pattern="representativedistancematrix_df")
+  
+# collect marker information
+matrices <- list()
+matrixcounter <- 0
+  
+for (i in 1:length(datamat)) {
+    
+  m <- read.table(datamat[i],sep="\t",header=T,row.names=1,stringsAsFactors=F,na.strings="NA")
+    
+  # skip markers that were excluded
+  if (sum(is.na(m[,1])) > 0) next
+    
+  matrixcounter <- matrixcounter+1
+  matrices[[matrixcounter]] <- m
+    
+  if (matrixcounter==1){
+    allsum <- m
+  }else{
+    allsum <- allsum+m
+  }
+}
+  
+# normalize sum to the number of markers used
+allsum <- allsum/length(matrices)
+  
+#** when sample names have a "-", they are changed to "." in colnames
+colnames(allsum) <- rownames(allsum) 
+# where is the normal reference?
+refind <- grep(ref,colnames(allsum))
+  
+# the resulting phylogenetic tree    
+  
+phylotree <- nj(as.dist(allsum))
+phylotree <- root(phylotree,outgroup=refind,resolve.root=TRUE)
+
+# add some nice colors to the tip labels
+colors <- colorfile[pmatch(phylotree$tip.label,colorfile[,1]),2]
+  
+############
+# bootstrap
+############
+  
+reps=1000
+bstrees=list()
+bstreesnames=list()
+  
+for (i in 1:reps){
+  sample <- sample(length(matrices),length(matrices),replace=T)
+  bsmat <- matrices[[sample[1]]]
+  for (j in 2:length(sample)) bsmat <- bsmat+matrices[[sample[j]]]
+  bst <- nj(as.dist(bsmat))
+  bstrees[[i]] <- bst
+  bstreesnames[[i]] <-bst
+}
+if (plot_bootstrpping_tree) {
+  mod <- as.integer(reps/ntrees)
+  pdf(paste0("bootstrap_selected_trees_",tail(strsplit(folder,"\\/")[[1]],n=1),".pdf"))
+  for (i in 1:reps) {
+    if (i %% mod == 0) {
+      bstrees[[i]] <- root(bstrees[[i]],outgroup=refind,resolve.root=TRUE)
+      tree <- plot(bstrees[[i]],type="phylogram",p=1,cex=0.6,tip.color=colors)
+    }
+  }
+  dev.off()
+}
+  
+# plot a tree with bootstrap values
+  
+class(bstrees) <- "multiPhylo"
+par(mar=c(1.1,1.1,1.1,1.1))
+tree <- plotBS(phylotree,bstrees,type="phylogram",p=1)
+bsvalues <- round(tree$node.label,digits=0)
+tree$node.label <- bsvalues
+plot.phylo(tree,tip.color = colors,font=1)
+nodelabels(tree$node.label,frame="none",adj = c(1, 1.1))
+
+pdf(paste0("Bootstrapped_Rooted_Tree_",tail(strsplit(folder,"\\/")[[1]],n=1),".pdf"),height=7,width=10)
+plot.phylo(tree,tip.color = colors,font=1)
+nodelabels(tree$node.label,frame="none",adj = c(1, 1.1))
+dev.off()
+
+pdf(paste0("Unrooted_Tree","_",tail(strsplit(folder,"\\/")[[1]],n=1),".pdf"),height=7,width=10)
+plot.phylo(tree,tip.color = colors,font=1,type="unrooted")
+dev.off()
+
+pdf(paste0("Bootstrapped_Unrooted_Tree","_",tail(strsplit(folder,"\\/")[[1]],n=1),".pdf"),height=7,width=10)
+plot.phylo(tree,tip.color = colors,font=1,type="unrooted")
+nodelabels(tree$node.label,frame="none",adj = c(1, 1.1))
+dev.off()
